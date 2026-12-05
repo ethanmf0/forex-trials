@@ -1,29 +1,36 @@
 """
-backtest.py - run the London breakout on past data and check it against the
+backtest.py - test ANY strategy file on past data and check it against the
 FundingPips 2 Step Standard $10K rules.
 
 Run it from C:\\trading-bot with the venv active:
-    python backtest.py                 (uses data/EURUSD_M15.csv)
-    python backtest.py XAUUSD          (uses data/XAUUSD_M15.csv)
+    python backtest.py                              every strategy, every symbol
+    python backtest.py LondonBreakoutStrat          one strategy, every symbol
+    python backtest.py LondonBreakoutStrat EURUSD   one strategy, one symbol
+Strategy files live in the strategies/ folder. The name is the file name
+without .py. Symbols come from SYMBOLS in shared.py (data/SYMBOL_M15.csv).
 
 What it does, step by step:
-  1. Loads the candles and asks strategy.py for every trade it would take.
+  1. Loads the candles and asks the strategy file for every trade it would take.
   2. Turns each trade into money: lot size from 0.5% risk, minus commission.
   3. Plays the whole history as one long account (equity curve + stats).
   4. Replays the history as a series of challenge attempts: phase 1 (+8%),
      then phase 2 (+5%), with the daily loss and max loss rules. Each time
      an attempt passes or fails, a fresh one starts the next day.
-  5. Prints a summary and saves results/trades_<SYMBOL>.csv and, if
-     matplotlib is installed, results/equity_<SYMBOL>.png.
+  5. Prints a summary and saves results/<strategy>_<SYMBOL>_trades.csv and,
+     if matplotlib is installed, results/<strategy>_<SYMBOL>_equity.png.
+  6. Updates the overview of every strategy in results/strategy_summary.xlsx
+     (see report.py).
 """
 
+import importlib
 import math
 import sys
 from pathlib import Path
 
 import pandas as pd
 
-import strategy
+import report
+import shared
 
 # ---------------------------------------------------------------------------
 # Account and prop firm settings (FundingPips 2 Step Standard, $10K)
@@ -93,17 +100,18 @@ def run_account(trades):
         balance += pnl
         rows[-1]["balance_after"] = round(balance, 2)
     log = pd.DataFrame(rows)
-    price_cols = ["entry", "exit", "worst_price", "stop", "target", "box_size", "risk_price"]
+    price_cols = [c for c in ["entry", "exit", "worst_price", "stop", "target", "risk_price"] if c in log]
     if not log.empty:
         log[price_cols] = log[price_cols].round(5)
     return log
 
 
 def summary(log):
-    """Print the headline numbers for the whole-history run."""
+    """Print the headline numbers for the whole-history run.
+    Also returns them as a dict so report.py can put them in the Excel sheet."""
     if log.empty:
         print("No trades found. Check the data file and the settings.")
-        return
+        return {"trades": 0}
     wins = log[log["pnl"] > 0]
     losses = log[log["pnl"] <= 0]
     gross_win = wins["pnl"].sum()
@@ -139,8 +147,24 @@ def summary(log):
     print(f"Max drawdown:       ${drawdown:,.0f}  ({dd_pct:.1f}%)")
     print(f"Worst day:          ${daily.min():,.0f}  on {daily.idxmin()}")
     print(f"Longest losing run: {longest} trades")
-    print("Exit reasons:       " + ", ".join(
-        f"{k} {v}" for k, v in log["exit_reason"].value_counts().items()))
+    exits = log["exit_reason"].value_counts()
+    print("Exit reasons:       " + ", ".join(f"{k} {v}" for k, v in exits.items()))
+
+    return {
+        "data_from": str(log["uk_date"].iloc[0]),
+        "data_to": str(log["uk_date"].iloc[-1]),
+        "trades": len(log),
+        "trades_per_month": round(len(log) / max(months, 1), 1),
+        "win_rate_pct": round(len(wins) / len(log) * 100, 1),
+        "avg_r": round(log["r_multiple"].mean(), 2),
+        "profit_factor": round(profit_factor, 2),
+        "return_pct": round((end / START_BALANCE - 1) * 100, 1),
+        "max_dd_usd": round(drawdown),
+        "max_dd_pct": round(dd_pct, 1),
+        "worst_day_usd": round(daily.min()),
+        "longest_losing_run": longest,
+        "end_of_data_exits": int(exits.get("end_of_data", 0)),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -239,10 +263,10 @@ def challenge_report(attempts):
 # ---------------------------------------------------------------------------
 # Part 3: save files
 # ---------------------------------------------------------------------------
-def save_outputs(log, symbol):
+def save_outputs(log, name, symbol):
     out = Path("results")
     out.mkdir(exist_ok=True)
-    csv_path = out / f"trades_{symbol}.csv"
+    csv_path = out / f"{name}_{symbol}_trades.csv"
     log.to_csv(csv_path, index=False)
     print(f"\nSaved {csv_path}")
 
@@ -259,32 +283,68 @@ def save_outputs(log, symbol):
     ax.axhline(START_BALANCE, color="grey", linewidth=0.8)
     ax.axhline(MAX_LOSS_FLOOR, color="#c0392b", linestyle="--", linewidth=0.8,
                label="$9,000 max loss line")
-    ax.set_title(f"London breakout {symbol}: balance after each trade (0.5% risk)")
+    ax.set_title(f"{name} {symbol}: balance after each trade (0.5% risk)")
     ax.set_ylabel("Balance (USD)")
     ax.legend(loc="upper left")
     ax.grid(alpha=0.3)
     fig.tight_layout()
-    png_path = out / f"equity_{symbol}.png"
+    png_path = out / f"{name}_{symbol}_equity.png"
     fig.savefig(png_path, dpi=120)
     print(f"Saved {png_path}")
 
 
 def main():
-    symbol = sys.argv[1].upper() if len(sys.argv) > 1 else "EURUSD"
+    # Which strategies? "all" (or nothing) = every file in strategies/.
+    name = sys.argv[1].removesuffix(".py") if len(sys.argv) > 1 else "all"
+    symbols = [sys.argv[2].upper()] if len(sys.argv) > 2 else list(shared.SYMBOLS)
+    if name.lower() == "all":
+        names = sorted(p.stem for p in Path("strategies").glob("*.py")
+                       if not p.stem.startswith("_"))
+    else:
+        names = [name]
+
+    for name in names:
+        for symbol in symbols:
+            run_one(name, symbol)
+
+
+def run_one(name, symbol):
+    """Backtest one strategy on one symbol, print the report, save files and
+    update the Excel summary."""
+    print("\n" + "#" * 70)
+    print(f"Strategy: {name}   Symbol: {symbol}")
+
+    # Load the strategy file by name, e.g. "LondonBreakoutStrat" ->
+    # strategies/LondonBreakoutStrat.py
+    try:
+        strategy = importlib.import_module(f"strategies.{name}")
+    except ModuleNotFoundError as e:
+        print(f"Can't load strategies/{name}.py ({e}).")
+        return
+    if symbol not in shared.SYMBOLS:
+        print(f"{symbol} isn't set up yet. Add it to SYMBOLS in shared.py.")
+        return
+
     csv_path = Path("data") / f"{symbol}_M15.csv"
     if not csv_path.exists():
         print(f"Can't find {csv_path}. Run this from C:\\trading-bot and check the file name.")
         return
-    print(f"Loading {csv_path} ...")
-    candles = strategy.load_candles(csv_path)
+    candles = shared.load_candles(csv_path)
     print(f"{len(candles):,} candles from {candles['time'].iloc[0]} to {candles['time'].iloc[-1]} (server time)")
 
-    trades = strategy.find_trades(candles, symbol)
+    try:
+        trades = strategy.find_trades(candles, symbol)
+    except KeyError:
+        # e.g. the strategy has no settings for this symbol yet
+        print(f"{name} has no settings for {symbol}, skipped.")
+        return
     log = run_account(trades)
-    summary(log)
-    challenge_report(run_challenges(trades))
+    stats = summary(log)
+    attempts = run_challenges(trades)
+    challenge_report(attempts)
     if not log.empty:
-        save_outputs(log, symbol)
+        save_outputs(log, name, symbol)
+    report.update_summary(name, symbol, strategy, stats, attempts)
 
 
 if __name__ == "__main__":
