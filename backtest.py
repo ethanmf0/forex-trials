@@ -16,8 +16,8 @@ What it does, step by step:
   4. Replays the history as a series of challenge attempts: phase 1 (+8%),
      then phase 2 (+5%), with the daily loss and max loss rules. Each time
      an attempt passes or fails, a fresh one starts the next day.
-  5. Prints a summary and saves results/<strategy>_<SYMBOL>_trades.csv and,
-     if matplotlib is installed, results/<strategy>_<SYMBOL>_equity.png.
+  5. Prints a summary and saves results/<Strategy>/<name>_<SYMBOL>_trades.csv
+     and, if matplotlib is installed, results/<Strategy>/<name>_<SYMBOL>_equity.png.
   6. Updates the overview of every strategy in results/strategy_summary.xlsx
      (see report.py).
 """
@@ -332,8 +332,12 @@ def challenge_report(attempts):
 # Part 3: save files
 # ---------------------------------------------------------------------------
 def save_outputs(log, name, symbol):
-    out = Path("results")
-    out.mkdir(exist_ok=True)
+    """Save the trades CSV and equity chart into results/<Strategy>/.
+    Every version of a strategy (e.g. MeanReversionStrat__LOOKBACK20_...)
+    goes into that strategy's folder (results/MeanReversionStrat/).
+    The Excel summary stays in results/ itself."""
+    out = Path("results") / name.split("__")[0]
+    out.mkdir(parents=True, exist_ok=True)
     csv_path = out / f"{name}_{symbol}_trades.csv"
     log.to_csv(csv_path, index=False)
     print(f"\nSaved {csv_path}")

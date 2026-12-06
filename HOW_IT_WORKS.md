@@ -12,7 +12,9 @@ trading-bot/
   results/                   everything the backtest saves (not in git)
     strategy_summary.xlsx    overview of every strategy
     run_history.csv          every run ever (the Excel is built from this)
-    <Strategy>_<SYMBOL>_trades.csv / _equity.png
+    by_hour.csv              per-hour results (the Excel's By hour sheet)
+    LondonBreakoutStrat/     trades CSV + equity chart for each run
+    MeanReversionStrat/      one pair of files per version tested
 ```
 
 - A strategy file only decides WHEN to trade and where the stop and target go.
@@ -67,7 +69,7 @@ To add a new idea, copy `strategies/_StrategyTemplate.py` to e.g. `strategies/My
    - Phase 1: +8% with at least 3 trading days. Then phase 2: +5%.
    - Fails on daily loss (equity $500 below the day's starting balance), on max loss (equity at or below $9,000) or after 30 days with no trade.
    - After each pass or fail, a new attempt starts.
-6. **`save_outputs`**: writes `results/<Strategy>_<SYMBOL>_trades.csv` (one row per trade) and `results/<Strategy>_<SYMBOL>_equity.png`.
+6. **`save_outputs`**: writes `results/<Strategy>/<name>_<SYMBOL>_trades.csv` (one row per trade) and `..._equity.png`, in a folder per strategy.
 7. The summary also prints the profit factor for 2022-2024 and 2025-2026 separately, and the average result per UK entry hour.
 8. **`report.update_summary`**: adds the run to `results/run_history.csv` and rebuilds `results/strategy_summary.xlsx`.
 
