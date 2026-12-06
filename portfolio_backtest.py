@@ -183,6 +183,12 @@ def swap_usd_per_lot(symbol, info, direction, price, t, stress):
         usd = rate * info["point"] * usd_per_price_unit(symbol, info, price, t)
     elif mode in (2, 3, 4):
         usd = rate if mode == 4 else rate * to_usd(info["profit_currency"], t)
+        # A fixed $ per lot is today's charge at today's price. On a market
+        # whose price has changed a lot (US500 was 1,400 in 2012, 6,800 now)
+        # that would be 5x too big in the past, so scale it by price: in
+        # effect the same yearly % of the position's value as today.
+        if info.get("ref_price"):
+            usd *= price / info["ref_price"]
     elif mode in (5, 6):
         usd = rate / 100 / 360 * price * usd_per_price_unit(symbol, info, price, t)
     else:
@@ -594,6 +600,8 @@ def run_variant(label, name, strategy, info):
             continue
         d1s[sym] = read_d1(sym)
     load_usd_rates({info[s]["profit_currency"] for s in d1s})
+    for s, d in d1s.items():                 # latest price, for swap scaling
+        info[s]["ref_price"] = float(d["close"].iloc[-1])
     # A strategy either looks at each market on its own (daily_signals) or
     # at all markets together, e.g. to rank them (signals_all).
     if hasattr(strategy, "signals_all"):
