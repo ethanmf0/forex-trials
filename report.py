@@ -92,6 +92,17 @@ HOW_TO_READ = [
 ]
 
 
+
+def read_csv_or_empty(path):
+    """Read a CSV, or an empty table if the file is missing or empty
+    (e.g. by_hour.csv after only multi-day strategies have run)."""
+    if not path.exists() or path.stat().st_size == 0:
+        return pd.DataFrame()
+    try:
+        return pd.read_csv(path)
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame()
+
 def update_summary(name, symbol, strategy_module, stats, attempts):
     """Record this run and rebuild the Excel overview."""
     stats = dict(stats)
@@ -105,12 +116,12 @@ def update_summary(name, symbol, strategy_module, stats, attempts):
     row["verdict"] = _verdict(row)
 
     RESULTS.mkdir(exist_ok=True)
-    history = pd.read_csv(HISTORY_CSV) if HISTORY_CSV.exists() else pd.DataFrame()
+    history = read_csv_or_empty(HISTORY_CSV)
     history = pd.concat([history, pd.DataFrame([row])], ignore_index=True)
     history.to_csv(HISTORY_CSV, index=False)
 
     # Per-hour results: keep only the latest run of each strategy + symbol.
-    hours = pd.read_csv(BY_HOUR_CSV) if BY_HOUR_CSV.exists() else pd.DataFrame()
+    hours = read_csv_or_empty(BY_HOUR_CSV)
     if not hours.empty:
         hours = hours[~((hours["strategy"] == name) & (hours["symbol"] == symbol))]
     new = pd.DataFrame([{"strategy": name, "symbol": symbol, "uk_hour": h,

@@ -74,16 +74,23 @@ COSTS = {
     "NZDUSD": dict(min_spread=0.00010, slippage=0.00002),
     "USDCHF": dict(min_spread=0.00010, slippage=0.00002),
     "XAUUSD": dict(min_spread=0.25, slippage=0.10),
+    # US stock indices (price in index points). FundingPips charges no
+    # commission on indices, only the spread.
+    "US500": dict(min_spread=0.6, slippage=0.25, commission=0.0),
+    "US30": dict(min_spread=2.5, slippage=1.0, commission=0.0),
+    "USTEC": dict(min_spread=1.8, slippage=0.5, commission=0.0),
 }
 CROSS_MIN_SPREAD_PIPS = 1.2    # any other pair (EURJPY, AUDNZD, ...): at least 1.2 pips
 
 
 def market_costs(symbol):
-    """Costs for a market: from COSTS, or the cross-pair default."""
+    """Costs for a market: from COSTS, or the cross-pair default.
+    commission = $ per lot, charged once per trade (FX and gold: $5)."""
     if symbol in COSTS:
-        return COSTS[symbol]
+        return {"commission": COMMISSION_PER_LOT, **COSTS[symbol]}
     pip = 0.01 if symbol.endswith("JPY") else 0.0001
-    return dict(min_spread=CROSS_MIN_SPREAD_PIPS * pip, slippage=0.2 * pip)
+    return dict(min_spread=CROSS_MIN_SPREAD_PIPS * pip, slippage=0.2 * pip,
+                commission=COMMISSION_PER_LOT)
 
 
 # ---------------------------------------------------------------------------
@@ -160,12 +167,26 @@ def usd_per_price_unit(symbol, info, price, t):
 def swap_usd_per_lot(symbol, info, direction, price, t, stress):
     """Swap for holding 1 lot for one night, in USD (+ = paid to us).
 
-    MT5 swap_mode 1 means the rate is in points:
-        swap $ = swap points x point size x value of 1 price unit per lot
+    MT5 says how its swap rate is quoted with swap_mode:
+      1 = points:  swap $ = points x point size x value of 1 price unit per lot
+      2 / 3 / 4 = money per lot per night (in the profit / margin / account
+          currency; all USD for the markets we use)
+      5 / 6 = yearly interest %: swap $ = % / 100 / 360 x price x contract
+          (how many brokers quote stock indices)
     Stress test: charges doubled, credits halved.
     """
-    points = info["swap_long"] if direction == 1 else info["swap_short"]
-    usd = points * info["point"] * usd_per_price_unit(symbol, info, price, t)
+    rate = info["swap_long"] if direction == 1 else info["swap_short"]
+    mode = int(info.get("swap_mode", 1))
+    if mode == 0:
+        return 0.0
+    if mode == 1:
+        usd = rate * info["point"] * usd_per_price_unit(symbol, info, price, t)
+    elif mode in (2, 3, 4):
+        usd = rate if mode == 4 else rate * to_usd(info["profit_currency"], t)
+    elif mode in (5, 6):
+        usd = rate / 100 / 360 * price * usd_per_price_unit(symbol, info, price, t)
+    else:
+        raise SystemExit(f"{symbol}: swap_mode {mode} not supported yet")
     if stress:
         usd = usd * 2 if usd < 0 else usd * 0.5
     return usd
@@ -212,7 +233,15 @@ def load_market(symbol, d1, sig, info):
                         s["min_spread"])
     bars = {t: (o, h, l, c, sp) for t, o, h, l, c, sp in zip(
         h4["time"], h4["open"], h4["high"], h4["low"], h4["close"], spread)}
-    return dict(bars=bars, orders=orders, slippage=s["slippage"])
+    # Lot steps: a real account can't go below the broker's minimum lot and
+    # step (often 0.1 for indices). A research run (LOT_STEP below 0.01)
+    # ignores them on purpose.
+    return dict(bars=bars, orders=orders, slippage=s["slippage"],
+                commission=s["commission"],
+                lot_step=float(info[symbol].get("lot_step", 0.01)),
+                min_lot=float(info[symbol].get("min_lot", 0.01)),
+                # MT5 numbers days 0 = Sunday ... 6 = Saturday; Python 0 = Monday.
+                triple_day=(int(info[symbol].get("triple_swap_day", 3)) - 1) % 7)
 
 
 # ---------------------------------------------------------------------------
@@ -263,13 +292,13 @@ def simulate(strategy, markets, info, challenge=False):
             price = price_fn(sym, p)
             total += (p["dir"] * (price - p["entry"]) * p["lots"]
                       * usd_per_price_unit(sym, info[sym], price, t_now[0])
-                      + p["swap"] - p["lots"] * COMMISSION_PER_LOT)
+                      + p["swap"] - p["lots"] * p["commission"])
         return total
 
     def close_position(sym, t, price, reason):
         p = acct.positions.pop(sym)
         move = p["dir"] * (price - p["entry"])
-        commission = p["lots"] * COMMISSION_PER_LOT
+        commission = p["lots"] * p["commission"]
         pnl = move * p["lots"] * usd_per_price_unit(sym, info[sym], price, t) + p["swap"] - commission
         before = acct.balance
         acct.balance += pnl
@@ -309,10 +338,11 @@ def simulate(strategy, markets, info, challenge=False):
             if prev_date is not None:
                 worst_day = min(worst_day, day_worst_equity - acct.day_ref)
                 equity_by_day.append((prev_date, equity(lambda s, p: last_close[s])))
-                # Rollover belongs to the previous day. Wednesday = triple
-                # (it covers the weekend). Weekend days have no candles.
-                nights = 3 if prev_date.weekday() == 2 else 1
+                # Rollover belongs to the previous day. One day a week is
+                # triple (it covers the weekend): Wednesday for FX and gold,
+                # often Friday for indices. Weekend days have no candles.
                 for sym, p in acct.positions.items():
+                    nights = 3 if prev_date.weekday() == markets[sym]["triple_day"] else 1
                     p["swap"] += nights * p["lots"] * swap_usd_per_lot(
                         sym, info[sym], p["dir"], last_close[sym], t, stress)
             eq = equity(lambda s, p: last_close[s]) if acct.positions else acct.balance
@@ -356,13 +386,15 @@ def simulate(strategy, markets, info, challenge=False):
             pct = risk_pct_normal
             if acct.balance < START_BALANCE or acct.balance < acct.day_start_balance:
                 pct /= 2
-            per_lot = dist * usd_per_price_unit(sym, info[sym], entry, t) + COMMISSION_PER_LOT
-            lots = math.floor(acct.balance * pct / per_lot / lot_step) * lot_step
-            lots = min(lots, MAX_LOTS)
+            per_lot = dist * usd_per_price_unit(sym, info[sym], entry, t) + m["commission"]
+            step = lot_step if lot_step < 0.01 else max(lot_step, m["lot_step"])
+            smallest = step if lot_step < 0.01 else max(step, m["min_lot"])
+            lots = math.floor(acct.balance * pct / per_lot / step + 1e-9) * step
+            lots = round(min(lots, MAX_LOTS), 6)
             risk = lots * per_lot
             open_risk = sum(q["risk"] for q in acct.positions.values())
             eq_now = equity(lambda s, q: last_close.get(s, q["entry"]))
-            if lots < lot_step:
+            if lots < smallest - 1e-9:
                 skipped["too_small"] += 1
             elif open_risk + risk > max_open_risk * acct.balance + 1e-9:
                 skipped["open_risk_cap"] += 1
@@ -372,7 +404,8 @@ def simulate(strategy, markets, info, challenge=False):
                 skipped["daily_limit"] += 1
             else:
                 acct.positions[sym] = dict(dir=d, entry=entry, stop=entry - d * dist,
-                                           lots=lots, risk=risk, swap=0.0, time=t)
+                                           lots=lots, risk=risk, swap=0.0, time=t,
+                                           commission=m["commission"])
                 acct.trading_days.add(date)
 
         # --- c. Stop loss, checked on this candle. A gap past the stop

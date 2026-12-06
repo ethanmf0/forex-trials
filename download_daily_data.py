@@ -3,6 +3,8 @@ download_daily_data.py - download DAILY (D1) and 4-HOUR (H4) candles for all 28 
 8 major currencies and gold, plus each market's contract and swap details.
 
 Run it with MT5 open:   python download_daily_data.py
+Only some markets:      python download_daily_data.py US500 US30 USTEC
+(the other markets' files and rows in symbol_info.csv are kept)
 
 Saves:
   data/SYMBOL_D1.csv, data/SYMBOL_H4.csv   (as much history as MT5 has)
@@ -13,6 +15,7 @@ If a market's history looks short, set MT5 Tools > Options > Charts >
 """
 
 import os
+import sys
 from datetime import datetime
 
 import MetaTrader5 as mt5
@@ -27,7 +30,11 @@ SYMBOLS = [
     "NZDJPY", "NZDCHF", "NZDCAD",
     "CADJPY", "CADCHF", "CHFJPY",
     "XAUUSD",
+    # US stock indices (IC Markets names): S&P 500, Dow Jones, Nasdaq 100.
+    "US500", "US30", "USTEC",
 ]
+if len(sys.argv) > 1:          # symbols typed after the script name
+    SYMBOLS = [s.upper() for s in sys.argv[1:]]
 TIMEFRAMES = {"D1": mt5.TIMEFRAME_D1, "H4": mt5.TIMEFRAME_H4}
 START = datetime(2000, 1, 1)   # ask for everything since 2000 (MT5 gives what it has)
 
@@ -62,6 +69,11 @@ for sym in SYMBOLS:
         triple_swap_day=i.swap_rollover3days,   # 0=Sunday ... 3=Wednesday
         spread_now=i.spread, min_lot=i.volume_min, lot_step=i.volume_step))
 
-pd.DataFrame(info).to_csv("data/symbol_info.csv", index=False)
-print(pd.DataFrame(info).to_string())
+# Keep the rows of markets we didn't download this time.
+new = pd.DataFrame(info)
+if os.path.exists("data/symbol_info.csv") and not new.empty:
+    old = pd.read_csv("data/symbol_info.csv")
+    new = pd.concat([old[~old["symbol"].isin(new["symbol"])], new], ignore_index=True)
+new.to_csv("data/symbol_info.csv", index=False)
+print(new.tail(len(info)).to_string())
 mt5.shutdown()
