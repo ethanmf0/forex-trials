@@ -3,7 +3,7 @@ import pandas as pd
 from datetime import datetime
 import os
 
-SYMBOLS = ["EURUSD", "XAUUSD"]     # what to download
+SYMBOLS = ["EURUSD", "GBPUSD", "XAUUSD"]     # what to download
 TIMEFRAME = mt5.TIMEFRAME_M15      # 15-minute candles
 START = datetime(2022, 1, 1)
 END = datetime.now()

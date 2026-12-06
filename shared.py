@@ -8,6 +8,7 @@ own idea: when to buy/sell and where the stop and target go.
 What's in here:
   SYMBOLS          per-symbol facts (point size, contract size, slippage)
   load_candles()   read data/SYMBOL_M15.csv and add UK time + server date
+  resample_candles() turn 15-minute candles into 1-hour, 4-hour, ... candles
   entry_price()    the price you'd really get when entering (spread + slippage)
   manage_trade()   walk forward candle by candle until stop, target or exit time
 """
@@ -20,6 +21,7 @@ import pandas as pd
 #   slippage       = extra price we assume we lose when a market order fills
 SYMBOLS = {
     "EURUSD": dict(point=0.00001, contract_size=100_000, slippage=0.00002),
+    "GBPUSD": dict(point=0.00001, contract_size=100_000, slippage=0.00002),
     "XAUUSD": dict(point=0.01, contract_size=100, slippage=0.10),
 }
 
@@ -52,6 +54,35 @@ def load_candles(csv_path):
     df["server_date"] = df["time"].dt.date
     df["uk_date"] = df["uk_time"].dt.date
     return df.dropna(subset=["uk_time"])
+
+
+def resample_candles(df, hours):
+    """Turn 15-minute candles (from load_candles) into bigger candles.
+
+    hours = 1 for 1-hour candles, 4 for 4-hour candles, and so on.
+    Groups by server time, so 4-hour candles start at server 00:00, 04:00,
+    08:00 ... (the same blocks MT5 shows on its H4 chart).
+        open  = first open      high  = highest high
+        low   = lowest low      close = last close
+        spread = widest spread inside the candle (slightly cautious)
+    'time' and 'uk_time' are the START of the bigger candle. The candle is
+    only finished at time + hours, so strategies must not use it earlier.
+    """
+    start = df["time"].dt.floor(f"{hours}h")
+    big = df.groupby(start).agg(
+        open=("open", "first"), high=("high", "max"), low=("low", "min"),
+        close=("close", "last"), spread=("spread", "max"),
+        uk_time=("uk_time", "first"), server_date=("server_date", "first"),
+        uk_date=("uk_date", "first"))
+    big.index.name = "time"
+    big = big.reset_index()
+    # The first 15-minute candle in a block can start late if data is
+    # missing, so rebuild uk_time from the block start using that candle's
+    # UK-minus-server offset (always a whole number of hours).
+    first_time = df.groupby(start)["time"].first().to_numpy()
+    offset = big["uk_time"].to_numpy() - first_time
+    big["uk_time"] = big["time"] + offset
+    return big
 
 
 def entry_price(bar, direction, symbol):

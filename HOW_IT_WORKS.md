@@ -34,6 +34,8 @@ To add a new idea, copy `strategies/_StrategyTemplate.py` to e.g. `strategies/My
 ## shared.py
 
 - **`load_candles`** reads `data/SYMBOL_M15.csv`. MT5 times are broker server time (New York + 7 hours), so it works out UK time for every candle. It also keeps the server date, because the FundingPips daily loss resets at server midnight.
+- **`resample_candles(df, hours)`** turns the 15-minute candles into 1-hour, 4-hour, etc. candles (grouped by server time, like MT5's own H1/H4 charts). A bigger candle is only finished at its start time + hours, so strategies must only use it after that. Used by TrendPullbackStrat.
+- **Symbols set up:** EURUSD, GBPUSD, XAUUSD. To get GBPUSD data, run `python download_data.py` once.
 - **`entry_price`** is the price you'd really get. Buys pay the ask (bid + the spread from the CSV). Both buys and sells lose 0.2 pip of slippage.
 - **`manage_trade`** walks forward candle by candle until the trade closes: stop, target, exit hour, or two optional extras. If one candle touches both the stop and the target, it assumes the stop came first (the worst case).
   - **Trailing stop** (`trail_distance`): once price is that far into profit, the stop follows the best price at that distance (`stop = best price - distance` for a buy). It only moves in your favour, and only counts from the next candle.
