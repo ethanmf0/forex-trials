@@ -89,3 +89,20 @@ Close the Excel file before running a backtest: Windows locks open files. If you
 ## Settings to experiment with
 
 Strategy settings (hours, `TP_R`, box size limits) are at the top of each strategy file. `RISK_PER_TRADE` is at the top of `backtest.py`. Change one thing at a time. Tuning until the past looks great is curve fitting, and it usually fails live.
+
+## Multi-day, multi-market strategies (portfolio_backtest.py)
+
+`backtest.py` follows one trade at a time on one market and closes everything the same day. Strategies that hold trades for days on several markets use **`portfolio_backtest.py`** instead:
+
+```
+python download_daily_data.py                     # daily + 4-hour candles, swap rates
+python portfolio_backtest.py TrendFollowingStrat  # every version in VARIANTS
+```
+
+- **One account, all markets together.** Every 4-hour candle of every market is processed in time order, so several trades can be open at once and share the balance.
+- **Signals from daily candles, fills on 4-hour candles.** A signal from today's close fills at the 04:00 server candle tomorrow (after the wide spreads around midnight). Stops are checked on every 4-hour candle; if a candle (or Monday after a weekend) opens past the stop, the fill is that open price.
+- **Swap** comes from `data/symbol_info.csv` (MT5's current rates) and is charged every night, three times on Wednesdays. `SWAP_STRESS = True` doubles charges and halves credits.
+- **Risk:** the strategy's `RISK_PER_TRADE` (halved when below $10,000 or below today's start) and `MAX_OPEN_RISK` (total risk of all open trades). Lots round down to 0.01; a trade too small for 0.01 lots is skipped and counted.
+- **FundingPips rules:** daily loss measured on equity including open trades, from the higher of the day's starting balance or equity; $9,000 floor; +8% / +5% targets; 3 trading days; 30 days without a closed trade = fail.
+- **Output:** `results/<Strategy>/<version>_PORTFOLIO_trades.csv`, `_by_market.csv`, `_equity.png`, and a row in `strategy_summary.xlsx` (symbol = PORTFOLIO).
+- A strategy file for it sets `PORTFOLIO = True` (so `backtest.py` skips it), `MARKETS`, `RISK_PER_TRADE`, `MAX_OPEN_RISK`, and a `daily_signals(d1)` function.
