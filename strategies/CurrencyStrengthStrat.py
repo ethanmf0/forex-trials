@@ -67,6 +67,9 @@ VARIANTS = [
     {"LOOKBACK_WEEKS": 26},
     {"POSITIONS": 1},
     {"_name": "swap_x2", "SWAP_STRESS": True},
+    # Research only, NOT tradeable: lots smaller than 0.01, to see the
+    # strategy itself without minimum-lot rounding on $10K.
+    {"_name": "research_no_min_lot", "LOT_STEP": 0.0001},
 ]
 
 
@@ -76,6 +79,7 @@ def currency_vs_usd(d1s):
     EURUSD = 1.10 means 1 EUR is worth 1.10 USD, so EUR uses EURUSD as it is.
     USDJPY = 150 means 1 USD is 150 JPY, so 1 JPY is worth 1/150 USD.
     Returns one column per currency (USD is always 1), one row per date.
+    (Days missing from a dollar pair are filled through the euro, see below.)
     """
     cols = {}
     for cur in CURRENCIES:
@@ -88,6 +92,14 @@ def currency_vs_usd(d1s):
             d = d1s["USD" + cur]
             cols[cur] = 1 / d.set_index(d["time"].dt.normalize())["close"]
     table = pd.DataFrame(cols).sort_index()
+    # Gaps in a dollar pair's history (e.g. USDCAD only from 2025) are filled
+    # through the euro: 1 CAD in USD = EURUSD / EURCAD.
+    eur = table["EUR"]
+    for cur in table.columns:
+        if cur != "EUR" and "EUR" + cur in d1s:
+            d = d1s["EUR" + cur]
+            via_eur = eur / d.set_index(d["time"].dt.normalize())["close"]
+            table[cur] = table[cur].combine_first(via_eur)
     table["USD"] = 1.0
     return table
 

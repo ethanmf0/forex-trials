@@ -111,6 +111,16 @@ def load_usd_rates(currencies):
                 d1 = pd.read_csv(f, parse_dates=["time"])
                 rate = 1 / d1["close"] if invert else d1["close"]
                 USD_RATES[c] = dict(zip(d1["time"].dt.normalize(), rate))
+                # If the dollar pair's history is short (e.g. USDCAD only from
+                # 2025), fill the earlier days through the euro instead:
+                # 1 CAD in USD = EURUSD / EURCAD.
+                eur_c, eur_usd = DATA / f"EUR{c}_D1.csv", DATA / "EURUSD_D1.csv"
+                if c != "EUR" and eur_c.exists() and eur_usd.exists():
+                    a = pd.read_csv(eur_usd, parse_dates=["time"]).set_index("time")["close"]
+                    b = pd.read_csv(eur_c, parse_dates=["time"]).set_index("time")["close"]
+                    via_eur = (a / b).dropna()
+                    for day, r in zip(via_eur.index.normalize(), via_eur):
+                        USD_RATES[c].setdefault(day, r)
                 break
         else:
             raise SystemExit(f"Need data/{c}USD_D1.csv or data/USD{c}_D1.csv to convert "

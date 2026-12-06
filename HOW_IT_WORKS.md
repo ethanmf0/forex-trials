@@ -96,6 +96,7 @@ Strategy settings (hours, `TP_R`, box size limits) are at the top of each strate
 
 ```
 python download_daily_data.py                     # daily + 4-hour candles, swap rates
+python fill_missing_history.py                    # fills pairs MT5 only gave from 2025 (built from EUR/USD pairs)
 python portfolio_backtest.py TrendFollowingStrat  # every version in VARIANTS
 ```
 
@@ -108,3 +109,4 @@ python portfolio_backtest.py TrendFollowingStrat  # every version in VARIANTS
 - A strategy file for it sets `PORTFOLIO = True` (so `backtest.py` skips it), `MARKETS`, `RISK_PER_TRADE`, `MAX_OPEN_RISK`, and either a `daily_signals(d1)` function (each market on its own) or a `signals_all(d1s)` function (all markets together, e.g. to rank them; `CurrencyStrengthStrat` uses this).
 - **Cross pairs (e.g. GBPJPY):** profit is converted to US dollars with that day's rate (e.g. USDJPY), so those USD pairs must be downloaded too. Pairs without their own costs entry use a 1.2 pip minimum spread and 0.2 pip slippage.
 - **Order of events on each candle:** all exits first, then new entries, then stops. So a strategy can close a trade and reopen the same pair on the same candle (Currency Strength does this every Monday).
+- **Filled-in history:** IC Markets' demo gave only 500 daily candles for some pairs (USDCAD, AUDCAD, CADJPY...). `fill_missing_history.py` builds the missing earlier candles from two other pairs (e.g. AUDCAD = EURCAD / EURAUD). Closes match real data to within about 0.5 pip; highs and lows come out a little wider than real, so stops are hit slightly more often (cautious). Real candles are never changed.
