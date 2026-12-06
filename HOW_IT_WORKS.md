@@ -111,3 +111,20 @@ python portfolio_backtest.py TrendFollowingStrat  # every version in VARIANTS
 - **Order of events on each candle:** all exits first, then new entries, then stops. So a strategy can close a trade and reopen the same pair on the same candle (Currency Strength does this every Monday).
 - **Filled-in history:** IC Markets' demo gave only 500 daily candles for some pairs (USDCAD, AUDCAD, CADJPY...). `fill_missing_history.py` builds the missing earlier candles from two other pairs (e.g. AUDCAD = EURCAD / EURAUD). Closes match real data to within about 0.5 pip; highs and lows come out a little wider than real, so stops are hit slightly more often (cautious). Real candles are never changed.
 - **Stock indices (US500, US30, USTEC):** download with `python download_daily_data.py US500 US30 USTEC` (only those markets; everything else is kept). Indices have no commission at FundingPips, their swap is usually a yearly % of the price (MT5 swap_mode 5) and their triple-swap day is usually Friday; the backtester reads both from `symbol_info.csv`. Lots follow the broker's own minimum and step (often 0.1 for indices).
+
+## live_index_dip.py (Index Dip on the DEMO account)
+
+Runs the Index Dip rules live on the IC Markets demo, to check that real trades match the backtest before any money is involved.
+
+```
+python live_index_dip.py --dry-run --once   # test: show today's signals, place nothing
+python live_index_dip.py                    # run for real on the demo; leave the terminal open
+```
+
+- **Demo only:** it stops straight away if MT5 is logged in to a real account.
+- **Same rules as the backtest:** it imports `strategies/IndexDipStrat.py`, so the live rules can't drift from the tested ones.
+- **Once a day at 04:00 server time:** reads the last completed daily candles, closes its trades whose exit signal fired, then buys where the buy signal fired. The stop goes to the broker with the order, so it's still there if the PC or script stops.
+- **Risk:** the same formula as the backtest, plus no new trades once equity is $400 below the day's start.
+- **Its own trades only:** they're tagged with magic number 240612; manual trades are never touched.
+- **Logs:** `logs/live_YYYY-MM-DD.log` (every decision) and `logs/live_trades.csv` (every trade).
+- The PC and MT5 should be on at 04:00 server time (02:00 UK time in winter, 01:00 in summer). If they're off, it acts at the next check that day, up to 22:00 server time.
