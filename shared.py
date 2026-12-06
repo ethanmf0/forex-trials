@@ -66,16 +66,34 @@ def entry_price(bar, direction, symbol):
     return bar["open"] - s["slippage"]
 
 
-def manage_trade(bars, direction, entry, stop, target, symbol, exit_hour):
-    """Walk forward candle by candle until stop, target or exit_hour (UK).
+def manage_trade(bars, direction, entry, stop, target, symbol, exit_hour,
+                 trail_distance=None, exit_line=None):
+    """Walk forward candle by candle until the trade closes.
 
     bars      = candles starting with the ENTRY candle
     direction = 1 for BUY, -1 for SELL
+    stop      = starting stop loss price (every trade needs one)
+    target    = take profit price, or None for no fixed target
+    exit_hour = UK hour at which any open trade is closed
 
-    For a BUY: the stop/target trigger on the BID (the candle prices).
-    For a SELL: we buy back at the ASK, so we add the spread to the candle.
-    If one candle touches BOTH stop and target we assume the stop came
-    first. We cannot see inside the candle, so we assume the worst.
+    Optional extras:
+    trail_distance = trailing stop. Once price has moved this far into
+                     profit, the stop follows the best price at this
+                     distance behind it, so it only ever locks in profit:
+                         new stop = best price - trail_distance   (BUY)
+                         new stop = best price + trail_distance   (SELL)
+                     The stop only ever moves in our favour. None = off.
+    exit_line      = name of a column in bars (e.g. "mid"). The trade is
+                     closed when a candle CLOSES past that line in our
+                     favour (above it for a BUY, below it for a SELL).
+
+    How prices work:
+    - For a BUY the stop/target trigger on the BID (the candle prices).
+    - For a SELL we buy back at the ASK, so we add the spread to the candle.
+    - If one candle touches BOTH the stop and the target we assume the stop
+      came first. We can't see inside a candle, so we assume the worst.
+    - The trailing stop moves at the END of each candle and only counts
+      from the next one, for the same reason.
 
     Returns a dict that backtest.py understands (see strategies/_StrategyTemplate.py).
     """
@@ -87,39 +105,59 @@ def manage_trade(bars, direction, entry, stop, target, symbol, exit_hour):
                   entry=entry, stop=stop, target=target,
                   risk_price=abs(entry - stop), contract_size=s["contract_size"])
     worst = entry          # worst price seen while the trade was open
+    best = entry           # best price seen while the trade was open
+    trailing = False       # has the trailing stop started moving?
 
-    for _, bar in bars.iterrows():
-        spread = bar["spread"] * s["point"]
+    def close(bar, price, reason):
+        return {**result, "exit_time": bar.uk_time, "exit": price,
+                "exit_reason": reason, "exit_index": bar.Index,
+                "worst_price": _worse(worst, price, direction)}
+
+    for bar in bars.itertuples():
+        spread = bar.spread * s["point"]
         if direction == 1:
-            low, high = bar["low"], bar["high"]
+            low, high = bar.low, bar.high
         else:
-            low, high = bar["low"] + spread, bar["high"] + spread
+            low, high = bar.low + spread, bar.high + spread
 
-        # Time exit: close at the open of the first candle at/after exit_hour.
-        # The date check also catches a trade that ran past midnight.
-        if bar["uk_time"].hour >= exit_hour or bar["uk_date"] != first["uk_date"]:
-            price = bar["open"] if direction == 1 else bar["open"] + spread
-            price -= direction * s["slippage"]
-            return {**result, "exit_time": bar["uk_time"], "exit": price,
-                    "exit_reason": "time", "worst_price": _worse(worst, price, direction)}
+        # 1. Time exit: close at the open of the first candle at/after
+        #    exit_hour. The date check also catches a trade past midnight.
+        if bar.uk_time.hour >= exit_hour or bar.uk_date != first["uk_date"]:
+            price = (bar.open if direction == 1 else bar.open + spread) - direction * s["slippage"]
+            return close(bar, price, "time")
 
-        hit_stop = low <= stop if direction == 1 else high >= stop
-        hit_target = high >= target if direction == 1 else low <= target
-
-        if hit_stop:
+        # 2. Stop loss (starting stop or trailing stop).
+        if (low <= stop) if direction == 1 else (high >= stop):
             # If price gapped through the stop, we get the (worse) open price.
-            gap_open = bar["open"] if direction == 1 else bar["open"] + spread
+            gap_open = bar.open if direction == 1 else bar.open + spread
             price = min(stop, gap_open) if direction == 1 else max(stop, gap_open)
-            price -= direction * s["slippage"]
-            return {**result, "exit_time": bar["uk_time"], "exit": price,
-                    "exit_reason": "stop", "worst_price": _worse(worst, price, direction)}
-        if hit_target:
-            # Take profit is a limit order: no slippage against us.
+            return close(bar, price - direction * s["slippage"],
+                         "trailing_stop" if trailing else "stop")
+
+        # 3. Take profit (a limit order: no slippage against us).
+        if target is not None and ((high >= target) if direction == 1 else (low <= target)):
             worst = _worse(worst, low if direction == 1 else high, direction)
-            return {**result, "exit_time": bar["uk_time"], "exit": target,
-                    "exit_reason": "target", "worst_price": worst}
+            return close(bar, target, "target")
 
         worst = _worse(worst, low if direction == 1 else high, direction)
+
+        # 4. Exit line: the candle CLOSED past the line in our favour, so we
+        #    close at that close price (bid for BUY, ask for SELL).
+        if exit_line is not None:
+            line = getattr(bar, exit_line)
+            if direction * (bar.close - line) > 0:
+                price = (bar.close if direction == 1 else bar.close + spread) - direction * s["slippage"]
+                return close(bar, price, "exit_line")
+
+        # 5. Trailing stop: update for the NEXT candle.
+        if trail_distance is not None:
+            best = max(best, high) if direction == 1 else min(best, low)
+            new_stop = best - direction * trail_distance
+            # Start trailing only once the new stop locks in at least
+            # breakeven, and only ever move the stop in our favour.
+            if direction * (new_stop - entry) >= 0 and direction * (new_stop - stop) > 0:
+                stop = new_stop
+                trailing = True
 
     # Data ran out before the exit (e.g. last day in the file): close at
     # the last candle's close.
@@ -127,7 +165,8 @@ def manage_trade(bars, direction, entry, stop, target, symbol, exit_hour):
     spread = last["spread"] * s["point"]
     price = last["close"] if direction == 1 else last["close"] + spread
     return {**result, "exit_time": last["uk_time"], "exit": price,
-            "exit_reason": "end_of_data", "worst_price": _worse(worst, price, direction)}
+            "exit_reason": "end_of_data", "exit_index": bars.index[-1],
+            "worst_price": _worse(worst, price, direction)}
 
 
 def _worse(current_worst, price, direction):

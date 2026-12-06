@@ -33,7 +33,9 @@ To add a new idea, copy `strategies/_StrategyTemplate.py` to e.g. `strategies/My
 
 - **`load_candles`** reads `data/SYMBOL_M15.csv`. MT5 times are broker server time (New York + 7 hours), so it works out UK time for every candle. It also keeps the server date, because the FundingPips daily loss resets at server midnight.
 - **`entry_price`** is the price you'd really get. Buys pay the ask (bid + the spread from the CSV). Both buys and sells lose 0.2 pip of slippage.
-- **`manage_trade`** walks forward candle by candle until the stop, the target or the exit hour. If one candle touches both the stop and the target, it assumes the stop came first (the worst case).
+- **`manage_trade`** walks forward candle by candle until the trade closes: stop, target, exit hour, or two optional extras. If one candle touches both the stop and the target, it assumes the stop came first (the worst case).
+  - **Trailing stop** (`trail_distance`): once price is that far into profit, the stop follows the best price at that distance (`stop = best price - distance` for a buy). It only moves in your favour, and only counts from the next candle.
+  - **Exit line** (`exit_line`): closes the trade when a candle closes past a line, e.g. the middle of the mean reversion channel.
 
 ## strategies/LondonBreakoutStrat.py
 
@@ -46,23 +48,35 @@ To add a new idea, copy `strategies/_StrategyTemplate.py` to e.g. `strategies/My
    - One trade per day.
    - Anything still open at 20:00 UK is closed, so it never holds overnight or over a weekend.
 
+## strategies/MeanReversionStrat.py
+
+- Channel from the last `LOOKBACK` candles: average high, average low, middle = (average high + average low) / 2.
+- Candle closes above the average high: sell at the next open. Closes below the average low: buy.
+- Starting stop = `STOP_ATR` x ATR (average candle size over 14 candles) from the entry.
+- Exit when a candle closes past the middle. Optional trailing stop of `TRAIL_ATR` x ATR.
+- New trades 00:00 to 20:59 UK, everything closed at 21:00 UK, one trade at a time.
+- `VARIANTS` lists the versions to test. backtest.py runs each one and names it, e.g. `MeanReversionStrat__LOOKBACK20_TRAIL_ATR1.0`.
+
 ## backtest.py
 
-1. **`lot_size`**: lots = (0.5% of balance) / (stop distance x contract size). It rounds down to 0.01 and is capped at 20 lots and by 1:100 margin.
-2. **`trade_money`**: profit in dollars minus commission. It also gives the worst floating loss during the trade, because the prop firm rules look at equity, not just closed trades.
-3. **`run_account` + `summary`**: plays every trade on one account and prints win rate, profit factor, max drawdown, worst day and return.
-4. **`run_challenges`**: replays history as real challenge attempts.
+1. **`risk_percent`** (the risk formula): risk 0.25% if the balance is below $10,000 or below where it started today, otherwise 0.5%.
+2. **`lot_size`**: lots = risk money / (stop distance x contract size). It rounds down to 0.01 and is capped at 20 lots and by 1:100 margin.
+3. **`trade_money`**: profit in dollars minus commission, and the worst floating loss during the trade (the prop firm rules look at equity). It **skips** a trade if losing it in full could break the $500 daily limit (or, in the challenge replay, the $9,000 line).
+4. **`run_account` + `summary`**: plays every trade on one account and prints win rate, profit factor, max drawdown, worst day and return.
+5. **`run_challenges`**: replays history as real challenge attempts.
    - Phase 1: +8% with at least 3 trading days. Then phase 2: +5%.
    - Fails on daily loss (equity $500 below the day's starting balance), on max loss (equity at or below $9,000) or after 30 days with no trade.
    - After each pass or fail, a new attempt starts.
-5. **`save_outputs`**: writes `results/<Strategy>_<SYMBOL>_trades.csv` (one row per trade) and `results/<Strategy>_<SYMBOL>_equity.png`.
-6. **`report.update_summary`**: adds the run to `results/run_history.csv` and rebuilds `results/strategy_summary.xlsx`.
+6. **`save_outputs`**: writes `results/<Strategy>_<SYMBOL>_trades.csv` (one row per trade) and `results/<Strategy>_<SYMBOL>_equity.png`.
+7. The summary also prints the profit factor for 2022-2024 and 2025-2026 separately, and the average result per UK entry hour.
+8. **`report.update_summary`**: adds the run to `results/run_history.csv` and rebuilds `results/strategy_summary.xlsx`.
 
 ## report.py (the Excel overview)
 
-`results/strategy_summary.xlsx` has three sheets:
+`results/strategy_summary.xlsx` has four sheets:
 
 - **Overview**: the latest run of each strategy and symbol, best profit factor first. It includes a colour-coded Verdict (Promising / Needs work / Losing) and an Issues column that flags problems in plain English.
+- **By hour**: average R per trade for each UK entry hour (number of trades in brackets).
 - **Run history**: every run, newest first, with the settings used. Use it to see whether a change helped.
 - **How to read**: what each column means.
 

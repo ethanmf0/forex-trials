@@ -5,9 +5,10 @@ backtest.py calls update_summary() after each run. It:
   1. Adds one row for the run to results/run_history.csv (this CSV is the
      master copy; every run is kept, so you can see how a change you made
      to a strategy changed the results).
-  2. Rebuilds results/strategy_summary.xlsx from that CSV, with 3 sheets:
+  2. Rebuilds results/strategy_summary.xlsx from that CSV, with 4 sheets:
        Overview     - the LATEST run of each strategy + symbol, best first
        Run history  - every run ever, newest first
+       By hour      - average R per UK entry hour, latest run of each
        How to read  - what each column means
   3. Writes an "Issues" column for each run, flagging problems in plain
      English (losing money, drawdown too close to the prop firm limits, too
@@ -26,6 +27,7 @@ import pandas as pd
 RESULTS = Path("results")
 HISTORY_CSV = RESULTS / "run_history.csv"
 SUMMARY_XLSX = RESULTS / "strategy_summary.xlsx"
+BY_HOUR_CSV = RESULTS / "by_hour.csv"
 
 # Column names as they appear in Excel, in order.
 COLUMNS = {
@@ -41,11 +43,14 @@ COLUMNS = {
     "win_rate_pct": "Win rate %",
     "avg_r": "Avg R",
     "profit_factor": "Profit factor",
+    "pf_2022_2024": "Profit factor 2022-24",
+    "pf_2025_2026": "Profit factor 2025-26",
     "return_pct": "Return %",
     "max_dd_usd": "Max drawdown $",
     "max_dd_pct": "Max drawdown %",
     "worst_day_usd": "Worst day $",
     "longest_losing_run": "Longest losing run",
+    "skipped_trades": "Trades skipped by risk rule",
     "challenges_finished": "Challenges finished",
     "challenges_passed": "Passed",
     "challenges_failed": "Failed",
@@ -57,8 +62,8 @@ COLUMNS = {
 }
 
 HOW_TO_READ = [
-    ("Verdict", "Quick label from the numbers: 'Promising' (profit factor 1.3+, drawdown under 10%, "
-                "passed more challenges than it failed), 'Losing' (profit factor under 1), "
+    ("Verdict", "Quick label from the numbers: 'Promising' (profit factor 1.3+, at least 1.1 in "
+                "both halves of the data, drawdown under 10%, passed more challenges than it failed), 'Losing' (profit factor under 1), "
                 "otherwise 'Needs work'. It's a rough guide, not a reason to trade it live."),
     ("Issues", "Problems found automatically. Fix or understand these before trusting a strategy."),
     ("Trades", "Number of trades in the test. Under ~100 is too few to trust."),
@@ -67,7 +72,14 @@ HOW_TO_READ = [
     ("Avg R", "Average result per trade in units of risk. +0.10 = on average you made 10% of "
               "what you risked per trade. Must be above 0 after costs."),
     ("Profit factor", "Money won / money lost. Above 1.0 makes money; 1.3+ is decent."),
-    ("Return %", "Whole-history return on one $10K account at 0.5% risk per trade."),
+    ("Profit factor 2022-24 / 2025-26", "The same number for each half of the data. A strategy "
+                     "should work in BOTH. Good in one half only usually means curve fitting."),
+    ("Trades skipped by risk rule", "Trades not taken because losing them in full could have "
+                                    "broken the $500 daily limit or the $9,000 line."),
+    ("By hour sheet", "Average R per trade for each UK entry hour (number of trades in brackets), "
+                      "latest run of each strategy. Use it to see which hours work."),
+    ("Return %", "Whole-history return on one $10K account using the risk formula "
+                 "(0.5% per trade, 0.25% when the account or the day is down)."),
     ("Max drawdown", "Biggest drop from a high point, including losses on open trades. "
                      "FundingPips fails you at a 10% ($1,000) drop from the start."),
     ("Worst day $", "Worst single server day. FundingPips daily limit is $500."),
@@ -82,6 +94,8 @@ HOW_TO_READ = [
 
 def update_summary(name, symbol, strategy_module, stats, attempts):
     """Record this run and rebuild the Excel overview."""
+    stats = dict(stats)
+    by_hour = stats.pop("by_hour", {})
     row = {"strategy": name, "symbol": symbol,
            "run_time": datetime.now().strftime("%Y-%m-%d %H:%M"),
            **stats, **_challenge_stats(attempts),
@@ -95,7 +109,16 @@ def update_summary(name, symbol, strategy_module, stats, attempts):
     history = pd.concat([history, pd.DataFrame([row])], ignore_index=True)
     history.to_csv(HISTORY_CSV, index=False)
 
-    _write_excel(history)
+    # Per-hour results: keep only the latest run of each strategy + symbol.
+    hours = pd.read_csv(BY_HOUR_CSV) if BY_HOUR_CSV.exists() else pd.DataFrame()
+    if not hours.empty:
+        hours = hours[~((hours["strategy"] == name) & (hours["symbol"] == symbol))]
+    new = pd.DataFrame([{"strategy": name, "symbol": symbol, "uk_hour": h,
+                         "trades": c, "avg_r": r} for h, (c, r) in by_hour.items()])
+    hours = pd.concat([hours, new], ignore_index=True)
+    hours.to_csv(BY_HOUR_CSV, index=False)
+
+    _write_excel(history, hours)
 
 
 def _challenge_stats(attempts):
@@ -123,7 +146,7 @@ def _settings_text(module):
     """Collect the CAPITAL_LETTER settings from the strategy file."""
     parts = []
     for key in dir(module):
-        if key.isupper() and key != "NOTES":
+        if key.isupper() and key not in ("NOTES", "VARIANTS", "TEST_SYMBOLS"):
             value = getattr(module, key)
             if isinstance(value, (int, float, str, tuple, list, dict)):
                 parts.append(f"{key}={value}")
@@ -149,6 +172,11 @@ def _find_issues(r):
         issues.append(f"Worst day ${-r['worst_day_usd']} used over half the $500 daily limit")
     if r["trades_per_month"] < 4:
         issues.append("Few trades per month: slow to pass, risk of the 30-day inactivity rule")
+    early, late = r.get("pf_2022_2024"), r.get("pf_2025_2026")
+    if early is not None and late is not None and (early >= 1) != (late >= 1):
+        issues.append(f"Only works in one half of the data (PF {early} vs {late}): likely curve fitted")
+    if r.get("skipped_trades"):
+        issues.append(f"{r['skipped_trades']} trades skipped by the risk rule")
     if r["challenges_failed"]:
         issues.append(f"Failed challenges: {r['fail_reasons']}")
     if r["challenges_finished"] == 0:
@@ -162,12 +190,13 @@ def _verdict(r):
     if not r.get("trades") or r["profit_factor"] < 1:
         return "Losing"
     if (r["profit_factor"] >= 1.3 and r["max_dd_pct"] < 10
+            and min(r.get("pf_2022_2024", 0), r.get("pf_2025_2026", 0)) >= 1.1
             and r["challenges_passed"] > r["challenges_failed"]):
         return "Promising"
     return "Needs work"
 
 
-def _write_excel(history):
+def _write_excel(history, hours):
     try:
         import openpyxl  # noqa: F401  (only checking it's installed)
         from openpyxl.styles import Alignment, Font, PatternFill
@@ -187,6 +216,13 @@ def _write_excel(history):
         with pd.ExcelWriter(SUMMARY_XLSX, engine="openpyxl") as writer:
             latest.rename(columns=COLUMNS).to_excel(writer, sheet_name="Overview", index=False)
             newest_first.rename(columns=COLUMNS).to_excel(writer, sheet_name="Run history", index=False)
+            if not hours.empty:
+                cell = hours.apply(lambda h: f"{h['avg_r']:+.2f} ({int(h['trades'])})", axis=1)
+                table = (hours.assign(cell=cell)
+                         .pivot_table(index=["strategy", "symbol"], columns="uk_hour",
+                                      values="cell", aggfunc="first").reset_index())
+                table.columns = ["Strategy", "Symbol"] + [f"{int(h):02d}:00" for h in table.columns[2:]]
+                table.to_excel(writer, sheet_name="By hour", index=False)
             pd.DataFrame(HOW_TO_READ, columns=["Column", "Meaning"]).to_excel(
                 writer, sheet_name="How to read", index=False)
 
