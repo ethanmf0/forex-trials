@@ -1,6 +1,6 @@
 """
-download_daily_data.py - download DAILY (D1) and 4-HOUR (H4) candles for the
-trend-following markets, plus each market's contract and swap details.
+download_daily_data.py - download DAILY (D1) and 4-HOUR (H4) candles for all 28 pairs of the
+8 major currencies and gold, plus each market's contract and swap details.
 
 Run it with MT5 open:   python download_daily_data.py
 
@@ -18,7 +18,16 @@ from datetime import datetime
 import MetaTrader5 as mt5
 import pandas as pd
 
-SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "XAUUSD"]
+# The 8 major currencies and all 28 pairs between them, plus gold.
+SYMBOLS = [
+    "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDJPY", "USDCHF", "USDCAD",
+    "EURGBP", "EURJPY", "EURCHF", "EURAUD", "EURNZD", "EURCAD",
+    "GBPJPY", "GBPCHF", "GBPAUD", "GBPNZD", "GBPCAD",
+    "AUDJPY", "AUDNZD", "AUDCAD", "AUDCHF",
+    "NZDJPY", "NZDCHF", "NZDCAD",
+    "CADJPY", "CADCHF", "CHFJPY",
+    "XAUUSD",
+]
 TIMEFRAMES = {"D1": mt5.TIMEFRAME_D1, "H4": mt5.TIMEFRAME_H4}
 START = datetime(2000, 1, 1)   # ask for everything since 2000 (MT5 gives what it has)
 

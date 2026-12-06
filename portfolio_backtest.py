@@ -71,8 +71,19 @@ COSTS = {
     "USDJPY": dict(min_spread=0.008, slippage=0.002),
     "AUDUSD": dict(min_spread=0.00008, slippage=0.00002),
     "USDCAD": dict(min_spread=0.00012, slippage=0.00002),
+    "NZDUSD": dict(min_spread=0.00010, slippage=0.00002),
+    "USDCHF": dict(min_spread=0.00010, slippage=0.00002),
     "XAUUSD": dict(min_spread=0.25, slippage=0.10),
 }
+CROSS_MIN_SPREAD_PIPS = 1.2    # any other pair (EURJPY, AUDNZD, ...): at least 1.2 pips
+
+
+def market_costs(symbol):
+    """Costs for a market: from COSTS, or the cross-pair default."""
+    if symbol in COSTS:
+        return COSTS[symbol]
+    pip = 0.01 if symbol.endswith("JPY") else 0.0001
+    return dict(min_spread=CROSS_MIN_SPREAD_PIPS * pip, slippage=0.2 * pip)
 
 
 # ---------------------------------------------------------------------------
@@ -84,20 +95,59 @@ def load_symbol_info():
     return {s: row.to_dict() for s, row in info.iterrows()}
 
 
-def usd_per_price_unit(info, price):
+USD_RATES = {}    # currency -> {date: how many USD one unit is worth}, see load_usd_rates
+
+
+def load_usd_rates(currencies):
+    """Daily USD value of each currency, from the dollar pairs' closes.
+    EUR: EURUSD close.  JPY: 1 / USDJPY close.  Needed to turn profit in
+    JPY, GBP, CHF ... (on cross pairs like EURJPY) into US dollars."""
+    for c in currencies:
+        if c == "USD" or c in USD_RATES:
+            continue
+        for pair, invert in ((f"{c}USD", False), (f"USD{c}", True)):
+            f = DATA / f"{pair}_D1.csv"
+            if f.exists():
+                d1 = pd.read_csv(f, parse_dates=["time"])
+                rate = 1 / d1["close"] if invert else d1["close"]
+                USD_RATES[c] = dict(zip(d1["time"].dt.normalize(), rate))
+                break
+        else:
+            raise SystemExit(f"Need data/{c}USD_D1.csv or data/USD{c}_D1.csv to convert "
+                             f"{c} profits to USD. Run download_daily_data.py.")
+
+
+def to_usd(currency, t):
+    """USD value of 1 unit of a currency on the day of time t (latest known)."""
+    if currency == "USD":
+        return 1.0
+    rates, day = USD_RATES[currency], t.normalize()
+    for _ in range(10):                     # step back over weekends / holidays
+        if day in rates:
+            return rates[day]
+        day -= pd.Timedelta(days=1)
+    return next(iter(rates.values()))       # before the data starts (rare)
+
+
+def usd_per_price_unit(symbol, info, price, t):
     """US dollars made or lost per 1.00 lot when the price moves by 1.0.
 
-    EURUSD, GBPUSD, AUDUSD, gold: profit is already in USD -> contract size.
-    USDJPY, USDCAD: profit is in JPY / CAD -> divide by the price to get USD.
+    EURUSD, GBPUSD, gold: profit is already in USD -> contract size.
+    USDJPY, USDCAD: profit is in JPY / CAD -> divide by the price.
+    Crosses (EURJPY, AUDNZD ...): profit is in the second currency ->
+    convert it with that day's USD rate.
     Example: 1 lot EURUSD (100,000 EUR), price moves 0.0010 (10 pips)
              -> 0.0010 x 100,000 = $100.
     """
-    if info["profit_currency"] == "USD":
+    currency = info["profit_currency"]
+    if currency == "USD":
         return info["contract_size"]
-    return info["contract_size"] / price
+    if symbol == f"USD{currency}":
+        return info["contract_size"] / price
+    return info["contract_size"] * to_usd(currency, t)
 
 
-def swap_usd_per_lot(info, direction, price, stress):
+def swap_usd_per_lot(symbol, info, direction, price, t, stress):
     """Swap for holding 1 lot for one night, in USD (+ = paid to us).
 
     MT5 swap_mode 1 means the rate is in points:
@@ -105,7 +155,7 @@ def swap_usd_per_lot(info, direction, price, stress):
     Stress test: charges doubled, credits halved.
     """
     points = info["swap_long"] if direction == 1 else info["swap_short"]
-    usd = points * info["point"] * usd_per_price_unit(info, price)
+    usd = points * info["point"] * usd_per_price_unit(symbol, info, price, t)
     if stress:
         usd = usd * 2 if usd < 0 else usd * 0.5
     return usd
@@ -114,16 +164,20 @@ def swap_usd_per_lot(info, direction, price, stress):
 # ---------------------------------------------------------------------------
 # Data
 # ---------------------------------------------------------------------------
-def load_market(symbol, strategy, info):
-    """Daily signals + 4-hour candles for one market, ready for the loop."""
+def read_d1(symbol):
     d1 = pd.read_csv(DATA / f"{symbol}_D1.csv", parse_dates=["time"])
+    return d1[d1["time"] >= DATA_START].reset_index(drop=True)
+
+
+def load_market(symbol, d1, sig, info):
+    """Daily signals + 4-hour candles for one market, ready for the loop.
+    sig = the strategy's signals for this market, one row per row of d1."""
     h4 = pd.read_csv(DATA / f"{symbol}_H4.csv", parse_dates=["time"])
-    d1 = d1[d1["time"] >= DATA_START].reset_index(drop=True)
     h4 = h4[h4["time"] >= DATA_START].reset_index(drop=True)
     if d1.empty or h4.empty:
         return None
 
-    sig = strategy.daily_signals(d1.copy())
+    sig = sig.reset_index(drop=True).copy()
     sig["date"] = d1["time"].dt.normalize()
     # A signal from day d's close is acted on the NEXT trading day.
     sig["act_date"] = sig["date"].shift(-1)
@@ -143,7 +197,7 @@ def load_market(symbol, strategy, info):
             if t is not None:
                 orders[t] = row
 
-    s = COSTS[symbol]
+    s = market_costs(symbol)
     spread = np.maximum(h4["spread"].to_numpy() * info[symbol]["point"],
                         s["min_spread"])
     bars = {t: (o, h, l, c, sp) for t, o, h, l, c, sp in zip(
@@ -190,6 +244,7 @@ def simulate(strategy, markets, info, challenge=False):
     phase1_days = None
     prev_date = None
     day_worst_equity = START_BALANCE
+    t_now = [times[0]]               # current time, for currency conversion
 
     def equity(price_fn):
         """Balance + open profit/loss (incl. swap so far and commission)."""
@@ -197,7 +252,7 @@ def simulate(strategy, markets, info, challenge=False):
         for sym, p in acct.positions.items():
             price = price_fn(sym, p)
             total += (p["dir"] * (price - p["entry"]) * p["lots"]
-                      * usd_per_price_unit(info[sym], price)
+                      * usd_per_price_unit(sym, info[sym], price, t_now[0])
                       + p["swap"] - p["lots"] * COMMISSION_PER_LOT)
         return total
 
@@ -205,7 +260,7 @@ def simulate(strategy, markets, info, challenge=False):
         p = acct.positions.pop(sym)
         move = p["dir"] * (price - p["entry"])
         commission = p["lots"] * COMMISSION_PER_LOT
-        pnl = move * p["lots"] * usd_per_price_unit(info[sym], price) + p["swap"] - commission
+        pnl = move * p["lots"] * usd_per_price_unit(sym, info[sym], price, t) + p["swap"] - commission
         before = acct.balance
         acct.balance += pnl
         acct.last_close_time = t
@@ -237,6 +292,7 @@ def simulate(strategy, markets, info, challenge=False):
 
     for t in times:
         date = t.normalize()
+        t_now[0] = t
 
         # --- a. New server day: swap for last night, then the day's levels.
         if date != prev_date:
@@ -248,7 +304,7 @@ def simulate(strategy, markets, info, challenge=False):
                 nights = 3 if prev_date.weekday() == 2 else 1
                 for sym, p in acct.positions.items():
                     p["swap"] += nights * p["lots"] * swap_usd_per_lot(
-                        info[sym], p["dir"], last_close[sym], stress)
+                        sym, info[sym], p["dir"], last_close[sym], t, stress)
             eq = equity(lambda s, p: last_close[s]) if acct.positions else acct.balance
             acct.day_start_balance = acct.balance
             acct.day_ref = max(acct.balance, eq)
@@ -261,55 +317,59 @@ def simulate(strategy, markets, info, challenge=False):
                 new_attempt(t, f"FAIL phase {phase}: 30 days no trade")
                 continue
 
-        for sym, m in markets.items():
-            bar = m["bars"].get(t)
-            if bar is None:
-                continue
-            o, h, l, c, sp = bar
-            slip = m["slippage"]
+        live = [(sym, m, m["bars"][t]) for sym, m in markets.items() if t in m["bars"]]
 
-            # --- b. Orders from yesterday's daily signals, at this candle's open.
+        # --- b1. Exits from yesterday's daily signals, at this candle's open.
+        # All exits first, so the money they free up counts for new entries.
+        for sym, m, (o, h, l, c, sp) in live:
             sig = m["orders"].get(t)
-            if sig is not None:
-                p = acct.positions.get(sym)
-                if p and ((p["dir"] == 1 and sig.long_exit) or (p["dir"] == -1 and sig.short_exit)):
-                    price = o - slip if p["dir"] == 1 else o + sp + slip
-                    close_position(sym, t, price, "exit_signal")
-                if sym not in acct.positions and (sig.long_entry or sig.short_entry):
-                    d = 1 if sig.long_entry else -1
-                    entry = o + sp + slip if d == 1 else o - slip
-                    dist = sig.stop_distance
-                    if not (dist > 0):
-                        pass
-                    else:
-                        # Risk formula: full risk normally, half when the
-                        # account is below $10,000 or below today's start.
-                        pct = risk_pct_normal
-                        if acct.balance < START_BALANCE or acct.balance < acct.day_start_balance:
-                            pct /= 2
-                        per_lot = dist * usd_per_price_unit(info[sym], entry) + COMMISSION_PER_LOT
-                        lots = math.floor(acct.balance * pct / per_lot / lot_step) * lot_step
-                        lots = min(lots, MAX_LOTS)
-                        risk = lots * per_lot
-                        open_risk = sum(q["risk"] for q in acct.positions.values())
-                        eq_now = equity(lambda s, q: last_close.get(s, q["entry"]))
-                        if lots < lot_step:
-                            skipped["too_small"] += 1
-                        elif open_risk + risk > max_open_risk * acct.balance:
-                            skipped["open_risk_cap"] += 1
-                        elif eq_now - open_risk - risk <= acct.day_ref - DAILY_LOSS_LIMIT:
-                            skipped["daily_limit"] += 1
-                        elif challenge and eq_now - open_risk - risk <= MAX_LOSS_FLOOR:
-                            skipped["daily_limit"] += 1
-                        else:
-                            acct.positions[sym] = dict(
-                                dir=d, entry=entry, stop=entry - d * dist, lots=lots,
-                                risk=risk, swap=0.0, time=t)
-                            acct.trading_days.add(date)
-
-            # --- c. Stop loss, checked on this candle. A gap past the stop
-            # fills at the open (worse than the stop).
             p = acct.positions.get(sym)
+            if sig is not None and p and ((p["dir"] == 1 and sig.long_exit)
+                                          or (p["dir"] == -1 and sig.short_exit)):
+                slip = m["slippage"]
+                price = o - slip if p["dir"] == 1 else o + sp + slip
+                close_position(sym, t, price, "exit_signal")
+
+        # --- b2. Entries, at this candle's open.
+        for sym, m, (o, h, l, c, sp) in live:
+            sig = m["orders"].get(t)
+            if sig is None or sym in acct.positions or not (sig.long_entry or sig.short_entry):
+                continue
+            slip = m["slippage"]
+            d = 1 if sig.long_entry else -1
+            entry = o + sp + slip if d == 1 else o - slip
+            dist = sig.stop_distance
+            if not (dist > 0):
+                continue
+            # Risk formula: full risk normally, half when the account is
+            # below $10,000 or below today's start.
+            pct = risk_pct_normal
+            if acct.balance < START_BALANCE or acct.balance < acct.day_start_balance:
+                pct /= 2
+            per_lot = dist * usd_per_price_unit(sym, info[sym], entry, t) + COMMISSION_PER_LOT
+            lots = math.floor(acct.balance * pct / per_lot / lot_step) * lot_step
+            lots = min(lots, MAX_LOTS)
+            risk = lots * per_lot
+            open_risk = sum(q["risk"] for q in acct.positions.values())
+            eq_now = equity(lambda s, q: last_close.get(s, q["entry"]))
+            if lots < lot_step:
+                skipped["too_small"] += 1
+            elif open_risk + risk > max_open_risk * acct.balance + 1e-9:
+                skipped["open_risk_cap"] += 1
+            elif eq_now - open_risk - risk <= acct.day_ref - DAILY_LOSS_LIMIT:
+                skipped["daily_limit"] += 1
+            elif challenge and eq_now - open_risk - risk <= MAX_LOSS_FLOOR:
+                skipped["daily_limit"] += 1
+            else:
+                acct.positions[sym] = dict(dir=d, entry=entry, stop=entry - d * dist,
+                                           lots=lots, risk=risk, swap=0.0, time=t)
+                acct.trading_days.add(date)
+
+        # --- c. Stop loss, checked on this candle. A gap past the stop
+        # fills at the open (worse than the stop).
+        for sym, m, (o, h, l, c, sp) in live:
+            p = acct.positions.get(sym)
+            slip = m["slippage"]
             if p:
                 if p["dir"] == 1 and l <= p["stop"]:
                     close_position(sym, t, min(p["stop"], o) - slip, "stop")
@@ -484,12 +544,22 @@ def save_outputs(log, by_sym, label, name):
 # ---------------------------------------------------------------------------
 def run_variant(label, name, strategy, info):
     print("\n" + "#" * 70 + f"\nStrategy: {label}   Markets: {', '.join(strategy.MARKETS)}")
-    markets = {}
+    d1s = {}
     for sym in strategy.MARKETS:
-        if not (DATA / f"{sym}_D1.csv").exists():
-            print(f"  {sym}: no data file, skipped (run download_daily_data.py)")
+        if not (DATA / f"{sym}_D1.csv").exists() or sym not in info:
+            print(f"  {sym}: no data, skipped (run download_daily_data.py)")
             continue
-        m = load_market(sym, strategy, info)
+        d1s[sym] = read_d1(sym)
+    load_usd_rates({info[s]["profit_currency"] for s in d1s})
+    # A strategy either looks at each market on its own (daily_signals) or
+    # at all markets together, e.g. to rank them (signals_all).
+    if hasattr(strategy, "signals_all"):
+        sigs = strategy.signals_all({s: d.copy() for s, d in d1s.items()})
+    else:
+        sigs = {s: strategy.daily_signals(d.copy()) for s, d in d1s.items()}
+    markets = {}
+    for sym, d1 in d1s.items():
+        m = load_market(sym, d1, sigs[sym], info)
         if m:
             markets[sym] = m
     log, _ = simulate(strategy, markets, info, challenge=False)
