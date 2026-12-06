@@ -79,6 +79,12 @@ COSTS = {
     "US500": dict(min_spread=0.6, slippage=0.25, commission=0.0),
     "US30": dict(min_spread=2.5, slippage=1.0, commission=0.0),
     "USTEC": dict(min_spread=1.8, slippage=0.5, commission=0.0),
+    "DE40": dict(min_spread=1.2, slippage=0.5, commission=0.0),     # Germany
+    "UK100": dict(min_spread=1.2, slippage=0.5, commission=0.0),    # UK
+    "JP225": dict(min_spread=8.0, slippage=3.0, commission=0.0),    # Japan (yen points)
+    "AUS200": dict(min_spread=1.2, slippage=0.5, commission=0.0),   # Australia
+    "STOXX50": dict(min_spread=1.5, slippage=0.5, commission=0.0),  # Euro Stoxx 50
+    "F40": dict(min_spread=1.2, slippage=0.5, commission=0.0),      # France
 }
 CROSS_MIN_SPREAD_PIPS = 1.2    # any other pair (EURJPY, AUDNZD, ...): at least 1.2 pips
 

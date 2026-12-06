@@ -57,6 +57,12 @@ VARIANTS = [
     {"STOP_ATR": 2.0},
     {"_name": "no_trend_filter", "TREND_DAYS": 0},
     {"_name": "swap_x2", "SWAP_STRESS": True},
+    # Same rules on 6 more indices (Germany, UK, Japan, Australia, Europe,
+    # France): more trades, and a check that the edge isn't US-only.
+    {"_name": "global_9", "MARKETS": ["US500", "US30", "USTEC", "DE40", "UK100",
+                                      "JP225", "AUS200", "STOXX50", "F40"]},
+    {"_name": "non_US_only", "MARKETS": ["DE40", "UK100", "JP225", "AUS200",
+                                         "STOXX50", "F40"]},
     # Research only, NOT tradeable: lots smaller than the broker allows, to
     # see the strategy itself without minimum-lot rounding on $10K.
     {"_name": "research_no_min_lot", "LOT_STEP": 0.0001},
