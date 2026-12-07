@@ -396,6 +396,11 @@ def simulate(strategy, markets, info, challenge=False):
             # Risk formula: full risk normally, half when the account is
             # below $10,000 or below today's start.
             pct = risk_pct_normal
+            # Optional: a strategy can size each trade up or down with a
+            # risk_mult column (e.g. 0.5 = half risk). Missing = 1.
+            mult = getattr(sig, "risk_mult", 1.0)
+            if mult == mult:          # skip NaN
+                pct *= mult
             if acct.balance < START_BALANCE or acct.balance < acct.day_start_balance:
                 pct /= 2
             per_lot = dist * usd_per_price_unit(sym, info[sym], entry, t) + m["commission"]
